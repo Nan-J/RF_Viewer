@@ -1,0 +1,72 @@
+:root {
+  color-scheme: light dark;
+  --bg: var(--vscode-editor-background, #182027);
+  --ink: var(--vscode-editor-foreground, #e2eaf0);
+  --muted: var(--vscode-descriptionForeground, #98a5ae);
+  --line: var(--vscode-panel-border, #52606b);
+  --surface: color-mix(in srgb, var(--ink) 3%, var(--bg));
+  --focus: var(--vscode-focusBorder, #469cb8);
+  --i: #45b7da; --q: #eda064; --env: #55c59f;
+}
+body.vscode-light { color-scheme: light; --i: #147596; --q: #b15720; --env: #168169; }
+body.vscode-dark { color-scheme: dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 13px clamp(9px, 1.6vw, 22px) 10px;
+  display: flex; flex-direction: column; min-height: 100vh;
+  font: 13px/1.4 var(--vscode-font-family, -apple-system, sans-serif);
+  background: var(--bg); color: var(--ink);
+}
+.filebar, section header, .messagebar, .view-range, .legend { display: flex; align-items: center; }
+.filebar { justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.filebar > div:first-child { min-width: 0; }
+h1, h2 { margin: 0; }
+h1 { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.muted, .detail, #cursor, .view-range output { color: var(--muted); }
+#metadata, .view-range, .detail, #cursor { font-variant-numeric: tabular-nums; font-size: 11px; }
+.view-range { gap: 8px; white-space: nowrap; }
+button, select, input {
+  border-radius: 3px; border: 1px solid var(--vscode-input-border, var(--line));
+  font: inherit; color: var(--vscode-input-foreground, var(--ink));
+  background: var(--vscode-input-background, var(--surface));
+}
+button { padding: 3px 9px; cursor: pointer; }
+button:disabled, input:disabled { opacity: .55; cursor: default; }
+button:hover:enabled { border-color: var(--focus); }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+input[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, #cc635c); }
+#controls {
+  display: flex; align-items: center; overflow-x: auto; white-space: nowrap;
+  padding: 5px 0; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px;
+  scrollbar-width: thin;
+}
+.control-group, .control-group label { display: flex; align-items: center; flex: none; }
+.control-group { padding: 0 9px; gap: 8px; }
+.control-group + .control-group { border-left: 1px solid var(--line); }
+.control-group label, .group-name { gap: 4px; font-size: 11px; color: var(--muted); }
+.control-group input, .control-group select { height: 24px; padding: 1px 4px; font-size: 12px; }
+.control-group input { width: 7.8ch; font-variant-numeric: tabular-nums; }
+.messagebar { gap: 8px; min-height: 27px; font-size: 11px; flex-wrap: wrap; }
+#status[data-level="error"] { color: var(--vscode-errorForeground, #f28b82); }
+#plots { display: grid; flex: 1 0 auto; grid-template-rows: minmax(110px, 1fr) minmax(110px, 1fr) minmax(205px, 2fr); gap: 6px; }
+section { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+section header { gap: 10px; padding: 6px 12px 0; min-height: 26px; flex-wrap: wrap; }
+h2 { font-size: 13px; font-weight: 600; }
+.detail { margin-left: auto; }
+.legend { font-size: 11px; gap: 4px; }
+.legend i { width: 13px; height: 2px; }
+.i-key { background: var(--i); } .q-key { background: var(--q); } .env-key { background: var(--env); }
+.plot { position: relative; flex: 1; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+.crosshair, .brush { position: absolute; pointer-events: none; }
+.crosshair { border-left: 1px dashed var(--ink); opacity: .8; }
+.brush { background: color-mix(in srgb, var(--focus) 22%, transparent); border-inline: 1px solid var(--focus); }
+#cursor { display: block; min-height: 20px; text-align: right; padding: 3px 6px 0; }
+[hidden] { display: none !important; }
+@media (max-width: 590px) {
+  body { padding: 8px; }
+  .control-group { padding-inline: 6px; gap: 5px; }
+  .filebar { align-items: flex-start; }
+  .view-range { flex-wrap: wrap; justify-content: flex-end; }
+  .detail { font-size: 10px; }
+}

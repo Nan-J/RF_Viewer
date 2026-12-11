@@ -1,0 +1,35 @@
+{
+  "name": "rf-viewer",
+  "displayName": "RF Viewer",
+  "description": "在同一时间轴上查看 MAT 文件的原始 I/Q 波形、包络和单边或双边 STFT。",
+  "version": "0.1.2",
+  "publisher": "rf-tools",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Visualization"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": { "supported": false, "description": "RF Viewer 使用本地 Python 环境读取 MAT 并计算频谱。" }
+  },
+  "contributes": {
+    "customEditors": [{
+      "viewType": "rfViewer.iq",
+      "displayName": "RF Viewer",
+      "selector": [{ "filenamePattern": "*.[mM][aA][tT]" }],
+      "priority": "default"
+    }],
+    "commands": [{ "command": "rfViewer.open", "title": "RF Viewer: 打开 I/Q MAT 文件…" }],
+    "configuration": {
+      "title": "RF Viewer",
+      "properties": {
+        "rfViewer.pythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "含 numpy、scipy、h5py 的 Python 解释器。留空时自动查找项目 .venv、活动环境和 PATH。"
+        }
+      }
+    }
+  }
+}

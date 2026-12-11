@@ -1,0 +1,8 @@
+.vscode/**
+test_data/**
+tests/**
+**/__pycache__/**
+**/*.pyc
+**/.DS_Store
+*.vsix
+.vscodeignore
