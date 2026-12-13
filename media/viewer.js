@@ -5,9 +5,9 @@
   const el = id => document.getElementById(id);
   const form = el('controls');
   const controls = [...form.querySelectorAll('select, input')];
-  const acquisition = { fs: 80, fc: 2440 }; // DroneRFb-DIR: MS/s and MHz.
+  const normalization = el('normalization');
   const saved = vscode.getState();
-  let samples = 0, range = null, wanted = null, displayed = null, style = null;
+  let acquisition, amplitude, samples = 0, range = null, wanted = null, displayed = null, style = null;
   let serial = 0, timer, busy = false, failed = false, validation = '';
   form.inert = true;
 
@@ -22,7 +22,7 @@
   el('full').addEventListener('click', resetRange);
   el('retry').addEventListener('click', () => {
     el('retry').hidden = true;
-    status('正在读取 MAT 文件…');
+    status('正在读取 I/Q 文件…');
     vscode.postMessage({ type: 'open' });
   });
 
@@ -53,37 +53,42 @@
       hopLength: num('hopLength'),
     };
     const style = {
-      ...acquisition, channel: el('channel').value, palette: el('palette').value,
+      ...acquisition, channel: el('channel').value,
+      divisor: !normalization.disabled && normalization.value === 'fixed' ? 32768 : 1,
       frequencyView: el('sides').value === 'positive' ? 'positive' : el('order').value,
     };
     return { params, style };
   }
 
   function remember() {
-    vscode.setState({ samples, range, controls: Object.fromEntries(controls.map(ctl => [ctl.id, ctl.value])) });
+    const active = controls.filter(ctl => !ctl.disabled);
+    vscode.setState({ samples, range, controls: Object.fromEntries(active.map(ctl => [ctl.id, ctl.value])) });
+  }
+
+  function ms(n) {
+    return Number((n / (acquisition.fs * 1000)).toPrecision(7)).toString();
   }
 
   function displayView() {
-    const { fs, fc, channel, frequencyView } = style;
+    const { fs, channel, frequencyView, divisor } = style;
     const single = frequencyView === 'positive';
     el('order').hidden = single;
     el('specTitle').textContent = single ? '单边时频图' : '双边时频图';
-    const ms = n => Number((n / (fs * 1000)).toPrecision(7)).toString();
-    el('metadata').textContent = samples.toLocaleString() + ' 对 I/Q 采样 · ' + ms(samples) + ' ms · 采样率 ' +
-      fs + ' MS/s · 中心频率 ' + fc + ' MHz';
     el('full').disabled = range[0] === 0 && range[1] === samples;
     if (!displayed) return;
-    const { params, wave } = displayed;
+    const { params, wave, env } = displayed;
+    const fmt = value => Number(value.toPrecision(5)).toString();
     el('range').textContent = ms(params.start) + ' – ' + ms(params.stop) + ' ms';
     el('legendI').hidden = channel === 'q';
     el('legendQ').hidden = channel === 'i';
-    el('waveInfo').textContent = wave.stride > 1 ? '原始采样 · 显示区间内保留极值' : '原始采样';
+    el('waveInfo').textContent = '全段 RMS ' + fmt(amplitude.rms / divisor) +
+      ' · 峰值 ' + fmt(amplitude.peak / divisor) + (wave.stride > 1 ? ' · 保留极值' : '');
     el('envLegend').textContent = params.envMode === 'rms' ? 'RMS' : '平均幅值';
     el('envInfo').textContent = params.envBlock + ' 点 / ' + Number((params.envBlock / fs).toPrecision(5)) + ' μs';
     const axis = frequencyView === 'native' ? '频率（模 Fs）' : '基带频偏';
-    el('specInfo').textContent = axis + ' / MHz · Δf ' +
+    el('specInfo').textContent = '相对功率 · ' + axis + ' / MHz · Δf ' +
       Number((fs * 1000 / params.nfft).toPrecision(5)) + ' kHz';
-    charts.setView(displayed, style);
+    charts.setView({ ...displayed, wave: scaleTrace(wave, divisor), env: scaleTrace(env, divisor) }, style);
   }
 
   function update() {
@@ -123,6 +128,9 @@
 
   window.addEventListener('message', ({ data }) => {
     if (data.type === 'fatal') {
+      document.body.removeAttribute('data-ready');
+      el('filename').textContent = data.name;
+      el('metadata').textContent = '';
       failed = true;
       busy = false;
       wanted = null;
@@ -130,16 +138,35 @@
       status(data.message, true);
       el('retry').hidden = false;
     } else if (data.type === 'ready') {
+      document.body.setAttribute('data-ready', '');
       samples = data.samples;
+      displayed = null;
+      const fs = data.sampleRateHz / 1e6;
+      const fc = data.centerFrequencyHz == null ? null : data.centerFrequencyHz / 1e6;
+      acquisition = { fs, fc }; // MS/s and MHz
+      const m100 = data.format === 'cf16_le';
+      amplitude = data.amplitude;
+      el('normalizationField').hidden = normalization.disabled = !m100;
+      const previous = saved?.samples === samples && saved.controls?.normalization;
+      normalization.value = m100 && previous !== 'raw' ? 'fixed' : 'raw';
       el('filename').textContent = data.name;
+      el('metadata').textContent = (m100 ? 'UAV-M100-Hovering · cf16_le · ' : '') +
+        samples.toLocaleString() + ' 对 I/Q 采样 · ' + ms(samples) + ' ms · 采样率 ' +
+        fs + ' MS/s' + (data.defaultSampleRate ? '（默认）' : '') +
+        (fc === null ? ' · 中心频率未知' : ' · 中心频率 ' + fc + ' MHz');
+      // Match the 25.6 μs analysis window at 10 MS/s and 80 MS/s.
+      const nfft = m100 ? 256 : 2048;
       el('envBlock').max = samples;
       el('windowLength').max = Math.min(samples, 65536);
-      el('envBlock').value = Math.min(512, samples);
-      el('windowLength').value = Math.min(2048, samples);
+      el('envBlock').value = Math.min(nfft / 4, samples);
+      el('nfft').value = nfft;
+      el('windowLength').value = Math.min(nfft, samples);
       el('hopLength').value = Math.max(1, Math.floor(Number(el('windowLength').value) / 2));
       range = [0, samples];
       if (saved?.samples === samples) {
-        for (const ctl of controls) if (saved.controls?.[ctl.id] !== undefined) ctl.value = saved.controls[ctl.id];
+        for (const ctl of controls) {
+          if (ctl !== normalization && saved.controls?.[ctl.id] !== undefined) ctl.value = saved.controls[ctl.id];
+        }
         const r = saved.range;
         if (Array.isArray(r) && r.length === 2 && r.every(Number.isSafeInteger) && r[0] >= 0 && r[0] < r[1] && r[1] <= samples) range = r;
       }

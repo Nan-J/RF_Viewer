@@ -18,8 +18,10 @@ body {
   background: var(--bg); color: var(--ink);
 }
 .filebar, section header, .messagebar, .view-range, .legend { display: flex; align-items: center; }
-.filebar { justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.filebar > div:first-child { min-width: 0; }
+.filebar { gap: 10px; margin-bottom: 10px; }
+.file-info { flex: 1; min-width: 0; }
+body:not([data-ready]) :is(.view-range, #controls, #plots, #cursor) { display: none; }
+body:not([data-ready]) .messagebar { font-size: 13px; overflow-wrap: anywhere; }
 h1, h2 { margin: 0; }
 h1 { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
 .muted, .detail, #cursor, .view-range output { color: var(--muted); }
@@ -36,7 +38,7 @@ button:hover:enabled { border-color: var(--focus); }
 input:focus-visible, select:focus-visible, button:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
 input[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, #cc635c); }
 #controls {
-  display: flex; align-items: center; overflow-x: auto; white-space: nowrap;
+  display: flex; align-items: center; flex-wrap: wrap; row-gap: 5px; overflow-x: auto; white-space: nowrap;
   padding: 5px 0; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px;
   scrollbar-width: thin;
 }

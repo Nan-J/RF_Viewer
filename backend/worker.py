@@ -1,9 +1,10 @@
-"""Read one MAT recording and answer visualization requests over JSON lines."""
+"""Read a MAT or UAV-M100-Hovering recording and serve plots over JSON lines."""
 import base64
 import json
 import math
 import sys
 from functools import lru_cache
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -20,7 +21,7 @@ def vector(array, label):
     return values
 
 
-def read_iq(path):
+def read_mat(path):
     def channels(mapping):
         names = {name.lower(): name for name in mapping}
         if "i" in names and "q" in names:
@@ -41,6 +42,77 @@ def read_iq(path):
     if i.size != q.size or i.size < 2:
         raise ValueError("I、Q 的长度须相同，且每通道至少有 2 个采样点。")
     return i, q
+
+
+def bin_metadata(path, samples):
+    """The M100 release uses one SigMF JSON file per transmission."""
+    sidecar = path.with_suffix(".json")
+    try:
+        meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"同一目录中缺少 {sidecar.name}，无法打开 {path.name}。") from exc
+    except (ValueError, OSError) as exc:
+        raise ValueError(f"无法读取 {sidecar.name} 的元数据：{exc}") from exc
+
+    def section(name):
+        # The dataset uses objects, while other SigMF writers use arrays.
+        value = meta.get(name, {}) if isinstance(meta, dict) else None
+        if name != "global" and isinstance(value, list):
+            value = value[0] if value else {}
+        if not isinstance(value, dict):
+            raise ValueError(f"{sidecar.name} 中的 {name} 格式无效。")
+        return value
+
+    info = section("global")
+    capture = section("captures")
+    datatype = info.get("core:datatype", "cf16_le")
+    if datatype != "cf16_le":
+        raise ValueError(f"{sidecar.name} 指定了 {datatype}，仅支持 cf16_le 交织 I/Q。")
+    count = section("annotations").get("core:sample_count")
+    if count is not None and count != samples:
+        raise ValueError(f"{sidecar.name} 标注了 {count} 对 I/Q，BIN 实际包含 {samples} 对。")
+    rate = info.get("core:sample_rate", 10_000_000)
+    center = capture.get("core:center_frequency", capture.get("core:frequency"))
+    if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+        raise ValueError(f"{sidecar.name} 中的采样率必须是正数（Hz）。")
+    if center is not None and (type(center) not in (int, float) or not math.isfinite(center) or center < 0):
+        raise ValueError(f"{sidecar.name} 中的中心频率必须是非负数（Hz）。")
+    return {"format": datatype, "sampleRateHz": rate, "centerFrequencyHz": center,
+            "defaultSampleRate": "core:sample_rate" not in info}
+
+
+def read_recording(path):
+    path = Path(path)
+    if path.suffix.lower() == ".mat":
+        i, q = read_mat(path)
+        return i, q, {"format": "MAT", "sampleRateHz": 80_000_000, "centerFrequencyHz": 2_440_000_000}
+    if path.suffix.lower() != ".bin":
+        raise ValueError("请选择 I/Q MAT 文件或 UAV-M100-Hovering BIN 文件。")
+
+    size = path.stat().st_size
+    metadata = bin_metadata(path, size // 4)
+    if size % 4 or size < 8:
+        raise ValueError("BIN 文件应包含至少 2 对 I/Q，每对 4 字节（小端 float16 交织）。")
+    # Promote before any arithmetic. M100 amplitudes can exceed 30000.
+    pairs = np.fromfile(path, dtype="<f2").reshape(-1, 2).astype(np.float32)
+    return vector(pairs[:, 0], "I"), vector(pairs[:, 1], "Q"), metadata
+
+
+def read_iq(path):
+    return read_recording(path)[:2]
+
+
+def amplitude_stats(i, q):
+    """Whole-record complex RMS and peak. Bound temporary memory on large MAT files."""
+    total = peak = 0.0
+    chunk = 262_144
+    for start in range(0, len(i), chunk):
+        end = start + chunk
+        power = np.square(i[start:end], dtype=np.float64)
+        power += np.square(q[start:end], dtype=np.float64)
+        total += float(power.sum())
+        peak = max(peak, float(power.max()))
+    return {"rms": math.sqrt(total / len(i)), "peak": math.sqrt(peak)}
 
 
 def integer(value, label, low, high):
@@ -159,7 +231,7 @@ def spectrum(i, q, start, stop, nfft, window_length, hop):
 
 class Recording:
     def __init__(self, path):
-        self.i, self.q = read_iq(path)
+        self.i, self.q, self.metadata = read_recording(path)
         # Keep only the active view of each plot. Editing RMS does not repeat FFTs.
         self.wave = lru_cache(1)(lambda a, b: trace(self.i, self.q, a, b, 1, "iq"))
         self.envelope = lru_cache(1)(lambda a, b, n, mode: trace(self.i, self.q, a, b, n, mode))
@@ -188,7 +260,8 @@ def send(message):
 def main():
     try:
         recording = Recording(sys.argv[1])
-        send({"type": "ready", "samples": len(recording.i)})
+        send({"type": "ready", "samples": len(recording.i), **recording.metadata,
+              "amplitude": amplitude_stats(recording.i, recording.q)})
     except Exception as exc:
         send({"type": "fatal", "message": str(exc)})
         return 1

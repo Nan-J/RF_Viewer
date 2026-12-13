@@ -2,20 +2,25 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{source}}; script-src 'nonce-{{nonce}}';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{source}}; style-src {{source}}; script-src 'nonce-{{nonce}}';">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="{{css}}">
   <title>RF Viewer</title>
 </head>
 <body>
   <header class="filebar">
-    <div><h1 id="filename">RF Viewer</h1><div id="metadata" class="muted"></div></div>
+    <img src="{{icon}}" width="36" height="36" alt="">
+    <div class="file-info"><h1 id="filename">RF Viewer</h1><div id="metadata" class="muted"></div></div>
     <div class="view-range"><output id="range"></output><button id="full" disabled>全时段</button></div>
   </header>
 
   <form id="controls" aria-label="图表参数" novalidate>
     <div class="control-group" role="group" aria-label="波形">
       <label>波形<select id="channel" aria-label="波形通道"><option value="both">I + Q</option><option value="i">仅 I</option><option value="q">仅 Q</option></select></label>
+      <label id="normalizationField" hidden title="I 和 Q 同步缩放，原始文件保持不变。">归一化<select id="normalization" aria-label="I/Q 幅值归一化" disabled>
+        <option value="raw">原始值</option>
+        <option value="fixed">÷32768</option>
+      </select></label>
     </div>
     <div class="control-group" role="group" aria-label="包络">
       <label>包络<select id="envMode" aria-label="包络算法"><option value="rms">RMS</option><option value="mean">平均幅值</option></select></label>
@@ -29,18 +34,15 @@
       <label>步长<input id="hopLength" type="number" aria-label="STFT 步长（点）" min="1" step="1" value="1024" required></label>
       <select id="order" aria-label="频率顺序" title="频率顺序"><option value="shift">FFTShift</option><option value="native">FFT 原序</option></select>
     </div>
-    <div class="control-group">
-      <label>配色<select id="palette"><option value="viridis">Viridis</option><option value="magma">Magma</option><option value="gray">灰度</option></select></label>
-    </div>
   </form>
 
   <div id="messagebar" class="messagebar">
-    <span id="status" role="status" aria-live="polite">正在读取 MAT 文件…</span>
+    <span id="status" role="status" aria-live="polite">正在读取 I/Q 文件…</span>
     <button id="retry" hidden>重试</button>
   </div>
   <main id="plots">
     <section>
-      <header><h2>原始波形</h2><span class="legend" id="legendI"><i class="i-key"></i>I</span><span class="legend" id="legendQ"><i class="q-key"></i>Q</span><span class="detail" id="waveInfo">幅值</span></header>
+      <header><h2>I/Q 波形</h2><span class="legend" id="legendI"><i class="i-key"></i>I</span><span class="legend" id="legendQ"><i class="q-key"></i>Q</span><span class="detail" id="waveInfo" title="整条记录的复信号 RMS 和幅值峰值"></span></header>
       <div class="plot"><canvas id="wave" aria-label="同一时间轴上的 I 和 Q 波形" role="img"></canvas></div>
     </section>
     <section>
@@ -48,7 +50,7 @@
       <div class="plot"><canvas id="env" aria-label="I/Q 幅值包络" role="img"></canvas></div>
     </section>
     <section>
-      <header><h2 id="specTitle">双边时频图</h2><span class="detail" id="specInfo">基带频率 · MHz</span></header>
+      <header><h2 id="specTitle">双边时频图</h2><span class="detail" id="specInfo" title="相对功率使用同一参考尺度，整体缩放 I/Q 不改变时频图。">基带频率 · MHz</span></header>
       <div class="plot heat"><canvas id="stft" aria-labelledby="specTitle specInfo" role="img"></canvas></div>
     </section>
   </main>

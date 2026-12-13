@@ -1,1 +1,3 @@
 *.mat
+*.bin
+uav*_*ft_burst*_*.json

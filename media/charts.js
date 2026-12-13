@@ -1,13 +1,10 @@
 'use strict';
 
-const palettes = {
-  viridis: ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'],
-  magma: ['#000004', '#1c1044', '#4f127b', '#812581', '#b63679', '#e65164', '#fb8861', '#fec287', '#fcfdbf'],
-  gray: ['#111111', '#ffffff'],
-};
+const viridis = ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'];
+const viridisTable = colorTable(viridis);
 
-function colorTable(name) {
-  const stops = palettes[name].map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+function colorTable(colors) {
+  const stops = colors.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
   return Array.from({ length: 256 }, (_, i) => {
     const pos = i / 255 * (stops.length - 1);
     const k = Math.min(Math.floor(pos), stops.length - 2);
@@ -76,6 +73,16 @@ function line(ctx, x1, y1, x2, y2) {
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
   ctx.stroke();
+}
+
+// A shared positive divisor commutes with extrema, RMS and mean magnitude.
+// Scale the display samples once without touching raw traces or relative PSD.
+function scaleTrace(trace, divisor) {
+  if (divisor === 1) return trace;
+  const scale = values => values.map(v => v / divisor);
+  const series = trace.series.map(s => s.values ? { values: scale(s.values) }
+    : { min: scale(s.min), max: scale(s.max) });
+  return { ...trace, series };
 }
 
 function seriesMax(series) {
@@ -189,7 +196,8 @@ class RFCharts {
         const [low, high] = frequencyLimits(frequencyView, fs);
         let frequency = low + pos.y * (high - low);
         if (frequencyView === 'native' && frequency >= fs / 2) frequency -= fs;
-        readout += '  ·  ' + (fc + frequency).toFixed(4) + ' MHz';
+        readout += '  ·  ' + (fc === null ? '基带频偏 ' + frequency.toFixed(4)
+          : '射频 ' + (fc + frequency).toFixed(4)) + ' MHz';
       }
       this.onCursor(readout);
     });
@@ -210,31 +218,30 @@ class RFCharts {
     canvas.addEventListener('dblclick', this.onReset);
   }
 
-  heatImage(spec, low, high, palette) {
-    const key = [low, high, palette].join('/');
-    if (this.heat?.spec === spec && this.heat.key === key) return this.heat.canvas;
+  heatImage(spec) {
+    if (this.heat?.spec === spec) return this.heat.canvas;
+    const { autoMin: low, autoMax: high } = spec;
     const canvas = document.createElement('canvas');
     canvas.width = spec.cols; canvas.height = spec.rows;
     const ctx = canvas.getContext('2d'), pixels = ctx.createImageData(spec.cols, spec.rows);
-    const lut = colorTable(palette);
     for (let row = 0; row < spec.rows; row++) {
       for (let col = 0; col < spec.cols; col++) {
         const value = spec.db[row * spec.cols + col];
-        const color = lut[Math.max(0, Math.min(255, Math.round((value - low) / (high - low) * 255)))];
+        const color = viridisTable[Math.max(0, Math.min(255, Math.round((value - low) / (high - low) * 255)))];
         const index = ((spec.rows - 1 - row) * spec.cols + col) * 4;
         pixels.data[index] = color[0]; pixels.data[index + 1] = color[1];
         pixels.data[index + 2] = color[2]; pixels.data[index + 3] = 255;
       }
     }
     ctx.putImageData(pixels, 0, 0);
-    this.heat = { spec, key, canvas };
+    this.heat = { spec, canvas };
     return canvas;
   }
 
   draw() {
     if (!this.data) return;
     const { wave, env, stft, params } = this.data;
-    const { channel, fs, palette, frequencyView } = this.style;
+    const { channel, fs, frequencyView } = this.style;
     const css = getComputedStyle(document.body);
     const color = (variable, fallback) => css.getPropertyValue(variable).trim() || fallback;
     const ink = color('--vscode-editor-foreground', '#c7d0d9');
@@ -265,10 +272,11 @@ class RFCharts {
       const y = v => g.bottom - (v - yMin) / (yMax - yMin) * (g.bottom - g.top);
       const xticks = makeTicks(params.start / sampleRate * factor, params.stop / sampleRate * factor,
         Math.max(2, Math.floor((g.right - g.left) / 85)));
-      const yticks = makeTicks(yMin, yMax, isHeat ? 5 : 3);
+      // Five target intervals keep a nonzero tick on each side of symmetric I/Q axes.
+      const yticks = makeTicks(yMin, yMax, 5);
 
       if (isHeat && stft) {
-        const img = this.heatImage(stft, low, high, palette);
+        const img = this.heatImage(stft);
         ctx.save();
         plotClip(ctx, g);
         ctx.imageSmoothingEnabled = false;
@@ -320,8 +328,7 @@ class RFCharts {
         if (stft) {
           const left = g.right + 10, barWidth = 9;
           const grad = ctx.createLinearGradient(0, g.bottom, 0, g.top);
-          const stops = palettes[palette];
-          stops.forEach((v, i) => grad.addColorStop(i / (stops.length - 1), v));
+          viridis.forEach((v, i) => grad.addColorStop(i / (viridis.length - 1), v));
           ctx.fillStyle = grad;
           ctx.fillRect(left, g.top, barWidth, g.bottom - g.top);
           ctx.fillStyle = muted; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';

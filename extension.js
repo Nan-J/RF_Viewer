@@ -51,8 +51,8 @@ async function openPanel(document, panel, context) {
   let child, lines, metadata, opening = false, disposed = false;
   let busy = false, queued = null;
   const post = msg => { if (!disposed) void web.postMessage(msg); };
-  const fatal = msg => post({ type: 'fatal', message: msg });
   const name = path.basename(document.uri.fsPath);
+  const fatal = message => post({ type: 'fatal', name, message });
 
   function dispatch() {
     if (!child || !metadata || busy || !queued) return;
@@ -67,6 +67,15 @@ async function openPanel(document, panel, context) {
     if (opening || child || disposed) return;
     opening = true;
     try {
+      // Give immediate feedback before probing Python. The worker validates again on read.
+      if (path.extname(name).toLowerCase() === '.bin') {
+        const sidecar = document.uri.fsPath.slice(0, -4) + '.json';
+        const found = await fs.stat(sidecar).then(info => info.isFile(), err => {
+          if (err.code === 'ENOENT') return false;
+          throw err;
+        });
+        if (!found) throw new Error(`同一目录中缺少 ${path.basename(sidecar)}，无法打开 ${name}。`);
+      }
       const python = await findPython(document.uri, context);
       if (disposed) return;
       child = spawn(python, ['-I', '-B', '-u', path.join(context.extensionPath, 'backend', 'worker.py'), document.uri.fsPath],
@@ -127,21 +136,24 @@ async function openPanel(document, panel, context) {
   const asset = file => web.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
   web.html = (await fs.readFile(path.join(context.extensionPath, 'media', 'index.html'), 'utf8'))
     .replaceAll('{{source}}', web.cspSource).replaceAll('{{nonce}}', nonce)
-    .replace('{{css}}', asset('viewer.css')).replace('{{charts}}', asset('charts.js'))
+    .replace('{{icon}}', asset('icon.png')).replace('{{css}}', asset('viewer.css'))
+    .replace('{{charts}}', asset('charts.js'))
     .replace('{{app}}', asset('viewer.js'));
 }
 
 function activate(context) {
   context.subscriptions.push(vscode.window.registerCustomEditorProvider(viewType, {
     openCustomDocument(uri) {
-      if (!['file', 'vscode-remote'].includes(uri.scheme)) throw new Error('请打开本地或远程工作区中的 MAT 文件。');
+      if (!['file', 'vscode-remote'].includes(uri.scheme)) throw new Error('请打开本地或远程工作区中的 MAT 或 BIN 文件。');
       return { uri, dispose() {} };
     },
     resolveCustomEditor: (doc, panel) => openPanel(doc, panel, context),
   }, { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false }));
   context.subscriptions.push(vscode.commands.registerCommand('rfViewer.open', async uri => {
     if (!uri) {
-      [uri] = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { 'MAT 文件': ['mat'] } }) || [];
+      [uri] = await vscode.window.showOpenDialog({
+        canSelectMany: false, filters: { 'I/Q 文件（MAT、UAV-M100 BIN）': ['mat', 'bin'] },
+      }) || [];
     }
     if (uri) await vscode.commands.executeCommand('vscode.openWith', uri, viewType);
   }));
