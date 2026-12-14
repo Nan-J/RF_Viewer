@@ -2,7 +2,7 @@
   "name": "rf-viewer",
   "displayName": "RF Viewer",
   "description": "在同一时间轴上查看 MAT 和 UAV-M100-Hovering BIN 文件的原始 I/Q 波形、包络和单边或双边 STFT。",
-  "version": "0.3.1",
+  "version": "0.4.1",
   "icon": "media/icon.png",
   "publisher": "rf-tools",
   "engines": { "vscode": "^1.85.0" },

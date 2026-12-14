@@ -45,16 +45,24 @@
       }
     }
     const num = id => el(id).valueAsNumber;
+    const windowType = el('windowType').value;
+    if (windowType === 'hann' && num('windowLength') < 3) {
+      invalid('windowLength', '对称 Hann 窗至少需要 3 个采样点。');
+    }
     if (num('windowLength') > num('nfft')) invalid('windowLength', '窗长须小于或等于 NFFT。');
     if (num('hopLength') > num('windowLength')) invalid('hopLength', '步长须小于或等于窗长。');
+    const fixed = !normalization.disabled && normalization.value === 'fixed';
     const params = {
       start: range[0], stop: range[1], envBlock: num('envBlock'),
       envMode: el('envMode').value, nfft: num('nfft'), windowLength: num('windowLength'),
-      hopLength: num('hopLength'),
+      hopLength: num('hopLength'), windowType, spectrumMode: el('spectrumMode').value,
     };
+    // Only the absolute log magnitude depends on the selected I/Q scale.
+    if (params.spectrumMode === 'ln') params.normalization = fixed ? 'fixed' : 'raw';
     const style = {
       ...acquisition, channel: el('channel').value,
-      divisor: !normalization.disabled && normalization.value === 'fixed' ? 32768 : 1,
+      divisor: fixed ? 32768 : 1,
+      colorRange: el('colorRange').value,
       frequencyView: el('sides').value === 'positive' ? 'positive' : el('order').value,
     };
     return { params, style };
@@ -86,7 +94,13 @@
     el('envLegend').textContent = params.envMode === 'rms' ? 'RMS' : '平均幅值';
     el('envInfo').textContent = params.envBlock + ' 点 / ' + Number((params.envBlock / fs).toPrecision(5)) + ' μs';
     const axis = frequencyView === 'native' ? '频率（模 Fs）' : '基带频偏';
-    el('specInfo').textContent = '相对功率 · ' + axis + ' / MHz · Δf ' +
+    const windowName = params.windowType === 'hann' ? 'Hann' : 'Hamming';
+    const logMagnitude = params.spectrumMode === 'ln';
+    const scale = logMagnitude ? 'ln|X|' : '相对功率 (dB)';
+    el('specInfo').title = logMagnitude
+      ? '对当前幅值尺度下的加窗 FFT 逐点取 ln(max(|X|, 10⁻¹²))，再按显示格取平均。'
+      : '10 log₁₀(P / P_ref)，P 为格内平均功率，P_ref 为当前双边谱中最大的频点时间平均功率。';
+    el('specInfo').textContent = windowName + ' · ' + scale + ' · ' + axis + ' / MHz · Δf ' +
       Number((fs * 1000 / params.nfft).toPrecision(5)) + ' kHz';
     charts.setView({ ...displayed, wave: scaleTrace(wave, divisor), env: scaleTrace(env, divisor) }, style);
   }
@@ -180,7 +194,8 @@
         wanted.error = data.message;
         status(validation || data.message, true);
       } else if (data.type === 'result') {
-        if (data.stft) data.stft.db = floats(data.stft.db);
+        const { stft } = data;
+        if (stft) stft[stft.mode] = floats(stft[stft.mode]);
         displayed = { ...data, params: wanted.params };
         displayView();
         status(validation, !!validation);

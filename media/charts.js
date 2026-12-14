@@ -68,6 +68,20 @@ function drawFrequencyBand(ctx, img, stft, band, offset, fs, x, y) {
   ctx.restore();
 }
 
+// Use the same cell edges as drawFrequencyBand, including partial final groups.
+function spectrumReadout(spec, time, frequency, view) {
+  if (!spec || time < spec.firstTime || time >= spec.endTime) return '';
+  const col = Math.floor((time - spec.firstTime) / spec.timeStep);
+  const band = view === 'native'
+    ? (frequency < spec.positive.high ? spec.positive : spec.negative)
+    : (frequency < spec.positive.low ? spec.negative : spec.positive);
+  if (view === 'native' && band === spec.negative) frequency -= 1;
+  if (frequency < band.low || frequency >= band.high) return '';
+  const row = band.row + Math.floor((frequency - band.low) / spec.freqStep);
+  const value = spec[spec.mode][row * spec.cols + col];
+  return spec.mode === 'ln' ? '  ·  ln|X| ' + value.toFixed(3) : '  ·  ' + value.toFixed(2) + ' dB';
+}
+
 function line(ctx, x1, y1, x2, y2) {
   ctx.beginPath();
   ctx.moveTo(x1, y1);
@@ -189,15 +203,17 @@ class RFCharts {
         }
       }
       const { start, stop } = this.data.params;
-      const sample = Math.min(stop - 1, Math.floor(start + pos.x * (stop - start)));
+      const time = start + pos.x * (stop - start);
+      const sample = Math.min(stop - 1, Math.floor(time));
       let readout = (sample / (this.style.fs * 1000)).toFixed(6) + ' ms  ·  采样点 ' + sample.toLocaleString();
       if (canvas.id === 'stft') {
         const { frequencyView, fs, fc } = this.style;
         const [low, high] = frequencyLimits(frequencyView, fs);
         let frequency = low + pos.y * (high - low);
+        const level = spectrumReadout(this.data.stft, time, frequency / fs, frequencyView);
         if (frequencyView === 'native' && frequency >= fs / 2) frequency -= fs;
         readout += '  ·  ' + (fc === null ? '基带频偏 ' + frequency.toFixed(4)
-          : '射频 ' + (fc + frequency).toFixed(4)) + ' MHz';
+          : '射频 ' + (fc + frequency).toFixed(4)) + ' MHz' + level;
       }
       this.onCursor(readout);
     });
@@ -218,23 +234,24 @@ class RFCharts {
     canvas.addEventListener('dblclick', this.onReset);
   }
 
-  heatImage(spec) {
-    if (this.heat?.spec === spec) return this.heat.canvas;
-    const { autoMin: low, autoMax: high } = spec;
+  heatImage(spec, low, high) {
+    if (this.heat?.spec === spec && this.heat.low === low && this.heat.high === high) return this.heat.canvas;
+    const values = spec[spec.mode];
     const canvas = document.createElement('canvas');
     canvas.width = spec.cols; canvas.height = spec.rows;
     const ctx = canvas.getContext('2d'), pixels = ctx.createImageData(spec.cols, spec.rows);
     for (let row = 0; row < spec.rows; row++) {
       for (let col = 0; col < spec.cols; col++) {
-        const value = spec.db[row * spec.cols + col];
-        const color = viridisTable[Math.max(0, Math.min(255, Math.round((value - low) / (high - low) * 255)))];
+        const value = values[row * spec.cols + col];
+        const fraction = high > low ? (value - low) / (high - low) : 0.5;
+        const color = viridisTable[Math.max(0, Math.min(255, Math.round(fraction * 255)))];
         const index = ((spec.rows - 1 - row) * spec.cols + col) * 4;
         pixels.data[index] = color[0]; pixels.data[index + 1] = color[1];
         pixels.data[index + 2] = color[2]; pixels.data[index + 3] = 255;
       }
     }
     ctx.putImageData(pixels, 0, 0);
-    this.heat = { spec, canvas };
+    this.heat = { spec, low, high, canvas };
     return canvas;
   }
 
@@ -249,7 +266,9 @@ class RFCharts {
     const channels = channel === 'both' ? [0, 1] : [channel === 'i' ? 0 : 1];
     const span = params.stop - params.start, sampleRate = fs * 1e6;
     const [factor, unit] = timeScale(span / sampleRate);
-    const low = stft?.autoMin, high = stft?.autoMax;
+    const full = this.style.colorRange === 'full';
+    const low = full ? stft?.fullMin : stft?.autoMin;
+    const high = full ? stft?.fullMax : stft?.autoMax;
 
     for (const canvas of this.canvases) {
       const g = geometry(canvas);
@@ -276,7 +295,7 @@ class RFCharts {
       const yticks = makeTicks(yMin, yMax, 5);
 
       if (isHeat && stft) {
-        const img = this.heatImage(stft);
+        const img = this.heatImage(stft, low, high);
         ctx.save();
         plotClip(ctx, g);
         ctx.imageSmoothingEnabled = false;
@@ -329,13 +348,13 @@ class RFCharts {
           const left = g.right + 10, barWidth = 9;
           const grad = ctx.createLinearGradient(0, g.bottom, 0, g.top);
           viridis.forEach((v, i) => grad.addColorStop(i / (viridis.length - 1), v));
-          ctx.fillStyle = grad;
+          ctx.fillStyle = low === high ? viridis[4] : grad;
           ctx.fillRect(left, g.top, barWidth, g.bottom - g.top);
           ctx.fillStyle = muted; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-          for (const p of [0, .5, 1]) {
+          for (const p of low === high ? [.5] : [0, .5, 1]) {
             ctx.fillText((low + p * (high - low)).toFixed(1), left + barWidth + 4, g.bottom - p * (g.bottom - g.top));
           }
-          ctx.fillText('dB', left, g.bottom + 13);
+          ctx.fillText(stft.mode === 'ln' ? 'ln|X|' : 'dB', left, g.bottom + 13);
         } else {
           ctx.fillStyle = muted; ctx.textAlign = 'center';
           ctx.fillText('此时段没有 STFT 帧', (g.left + g.right) / 2, (g.top + g.bottom) / 2);

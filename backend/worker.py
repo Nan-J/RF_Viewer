@@ -165,8 +165,20 @@ def trace(i, q, start, stop, block, mode):
             "stride": stride, "series": series}
 
 
-def spectrum(i, q, start, stop, nfft, window_length, hop):
-    """Group full-resolution FFT powers in bounded batches. Edges are in samples and cycles/sample."""
+def spectrum(i, q, start, stop, nfft, window_length, hop, window_type="hamming",
+             spectrum_mode="db", divisor=1):
+    """Pool linear powers or log magnitudes in bounded batches, keeping the two bands separate."""
+    if window_type == "hamming":
+        window = np.hamming(window_length)
+    elif window_type == "hann":
+        if window_length < 3:
+            raise ValueError("对称 Hann 窗至少需要 3 个采样点。")
+        window = np.hanning(window_length)
+    else:
+        raise ValueError("未知的 STFT 窗函数。")
+    if spectrum_mode not in ("db", "ln"):
+        raise ValueError("未知的时频图表示方式。")
+
     frame_count = 1 + (len(i) - window_length) // hop
     # Frame centers use the same convention as scipy.signal.spectrogram.
     cell_origin = (window_length - hop) / 2
@@ -178,7 +190,6 @@ def spectrum(i, q, start, stop, nfft, window_length, hop):
     if nfft * frames > 256_000_000:
         raise ValueError("该时间范围的 STFT 计算量过大，请增大步长、减小 NFFT 或缩小时间范围。")
 
-    window = np.hamming(window_length)
     time_group = math.ceil(frames / 768)
     freq_group = math.ceil(nfft / 512)
     # In native FFT order DC and the nonnegative bins come first. Keep the
@@ -189,7 +200,7 @@ def spectrum(i, q, start, stop, nfft, window_length, hop):
     row_starts = np.concatenate((positive_starts, negative_starts))
     col_starts = np.arange(0, frames, time_group)
     summed = np.zeros((len(col_starts), len(row_starts)))
-    summed_by_bin = np.zeros(nfft)
+    summed_by_bin = np.zeros(nfft) if spectrum_mode == "db" else None
     batch_size = max(1, 524_288 // nfft)
 
     for offset in range(0, frames, batch_size):
@@ -198,23 +209,33 @@ def spectrum(i, q, start, stop, nfft, window_length, hop):
         right = left + (length - 1) * hop + window_length
         samples = i[left:right].astype(np.float64) + 1j * q[left:right]
         blocks = np.lib.stride_tricks.sliding_window_view(samples, window_length)[::hop]
-        power = np.abs(fft.fft(blocks * window, n=nfft, axis=1)) ** 2
-        summed_by_bin += power.sum(axis=0)
-        bands = np.add.reduceat(power, row_starts, axis=1)
+        values = np.abs(fft.fft(blocks * window, n=nfft, axis=1))
+        if spectrum_mode == "db":
+            np.square(values, out=values)
+            summed_by_bin += values.sum(axis=0)
+        else:
+            # Take ln at full resolution, before any display downsampling.
+            values /= divisor
+            np.maximum(values, 1e-12, out=values)
+            np.log(values, out=values)
+        bands = np.add.reduceat(values, row_starts, axis=1)
         columns = (offset + np.arange(length)) // time_group
         splits = np.r_[0, np.flatnonzero(np.diff(columns)) + 1]
         summed[columns[splits]] += np.add.reduceat(bands, splits, axis=0)
 
     summed /= np.minimum(time_group, frames - col_starts)[:, None]
     summed /= np.diff(row_starts, append=nfft)
-    # The common density factor 1 / (Fs * sum(window**2)) cancels in this ratio.
-    reference = summed_by_bin.max() / frames
-    if reference > 0:
-        summed /= reference
-    db = np.ascontiguousarray((10 * np.log10(np.maximum(summed.T, 1e-20))), dtype="<f4")
-    cmin, cmax = np.percentile(db, [2, 99.8])
-    if cmax - cmin < 1:
-        cmin, cmax = cmin - 1, cmax + 1
+    if spectrum_mode == "db":
+        # The I/Q divisor and PSD density factor cancel in this ratio.
+        reference = summed_by_bin.max() / frames
+        if reference > 0:
+            summed /= reference
+        summed = 10 * np.log10(np.maximum(summed, 1e-20))
+    grid = np.ascontiguousarray(summed.T, dtype="<f4")
+    cmin, cmax = np.percentile(grid, [2, 99.8])
+    padding = 1 if spectrum_mode == "db" else math.log(10) / 20
+    if cmax - cmin < padding:
+        cmin, cmax = cmin - padding, cmax + padding
     dc_edge = -.5 / nfft
     split_edge = (split - .5) / nfft
     return {
@@ -225,7 +246,8 @@ def spectrum(i, q, start, stop, nfft, window_length, hop):
         "negative": {"row": len(positive_starts), "rows": len(negative_starts),
                      "low": split_edge - 1, "high": dc_edge},
         "freqStep": freq_group / nfft, "autoMin": float(cmin), "autoMax": float(cmax),
-        "db": base64.b64encode(db.tobytes()).decode("ascii"),
+        "fullMin": float(grid.min()), "fullMax": float(grid.max()),
+        "mode": spectrum_mode, spectrum_mode: base64.b64encode(grid.tobytes()).decode("ascii"),
     }
 
 
@@ -248,7 +270,11 @@ class Recording:
         nfft = integer(request["nfft"], "NFFT", 2, 65536)
         length = integer(request["windowLength"], "窗长", 2, min(n, nfft))
         hop = integer(request["hopLength"], "步长", 1, length)
-        spec = self.stft(start, stop, nfft, length, hop)
+        window_type = request.get("windowType", "hamming")
+        spectrum_mode = request.get("spectrumMode", "db")
+        fixed = self.metadata["format"] == "cf16_le" and request.get("normalization") == "fixed"
+        divisor = 32768 if spectrum_mode == "ln" and fixed else 1
+        spec = self.stft(start, stop, nfft, length, hop, window_type, spectrum_mode, divisor)
         return {"wave": self.wave(start, stop), "env": self.envelope(start, stop, env, mode),
                 "stft": spec}
 

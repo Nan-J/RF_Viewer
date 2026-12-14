@@ -17,6 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from worker import Recording, amplitude_stats, read_iq, spectrum, trace
 
 
+def spectrum_grid(spec):
+    data = base64.b64decode(spec[spec["mode"]])
+    return np.frombuffer(data, dtype="<f4").reshape(spec["rows"], spec["cols"])
+
+
 class SignalTests(unittest.TestCase):
     def test_whole_record_complex_amplitudes(self):
         i = np.zeros(262145, dtype=np.int16)
@@ -102,7 +107,8 @@ class SignalTests(unittest.TestCase):
             self.assertEqual(q["values"][:4], [0, 32768, 0, -32768])
             self.assertEqual(result["env"]["series"][0]["values"], [32768] * 8)
             spec = result["stft"]
-            db = np.frombuffer(base64.b64decode(spec["db"]), dtype="<f4").reshape(256, 3)
+            self.assertEqual(spec["mode"], "db")
+            db = spectrum_grid(spec)
             self.assertTrue(np.isfinite(db).all())
             np.testing.assert_array_equal(db.argmax(axis=0), [64, 64, 64])
 
@@ -181,6 +187,89 @@ class SignalTests(unittest.TestCase):
         visible = (times >= nearby["time"][0]) & (times <= nearby["time"][-1])
         np.testing.assert_array_equal(values[visible], np.interp(times[visible], nearby["time"], nearby["series"][0]["values"]))
 
+    def test_tone_level_and_window_gain(self):
+        # Two frames at Fs/4, with a 2:1 amplitude ratio and zero padding.
+        x = np.tile(np.array([1, 1j, -1, -1j]), 16)
+        x[32:] *= 0.5
+        for name in ("hann", "hamming"):
+            window = signal.get_window(name, 32, fftbins=False)
+            args = (x.real, x.imag, 0, len(x), 64, 32, 32, name)
+            db = spectrum_grid(spectrum(*args, "db"))
+            ln = spectrum_grid(spectrum(*args, "ln"))
+            np.testing.assert_array_equal(ln.argmax(axis=0), [16, 16])
+            np.testing.assert_allclose(ln[16], np.log(window.sum() * np.array([1, .5])), atol=1e-6)
+            np.testing.assert_allclose(db[16], 10*np.log10(np.array([1, .25]) / .625), atol=1e-6)
+            self.assertAlmostEqual(float(db[16, 0] - db[16, 1]), 6.0206, places=4)
+            self.assertAlmostEqual(float(ln[16, 0] - ln[16, 1]), np.log(2), places=6)
+
+    def test_log_magnitude_pools_after_log_in_both_bands(self):
+        # Non-divisible dimensions, multiple FFT batches, and a partial last column.
+        rng = np.random.default_rng(4)
+        x = rng.standard_normal(4001) + 1j * rng.standard_normal(4001)
+        nfft, length, hop = 1025, 16, 5
+        spec = spectrum(x.real, x.imag, 0, len(x), nfft, length, hop, "hann", "ln")
+        blocks = np.lib.stride_tricks.sliding_window_view(x, length)[::hop]
+        coeffs = np.fft.fft(blocks * signal.windows.hann(length), n=nfft)
+        logs = np.log(np.maximum(np.abs(coeffs), 1e-12))
+        grid = spectrum_grid(spec)
+        self.assertEqual(spec["mode"], "ln")
+        self.assertEqual(spec["timeStep"], hop * 2)
+        self.assertAlmostEqual(spec["freqStep"], 3/nfft)
+        for row, bins in [(0, slice(0, 3)), (170, slice(510, 513)),
+                          (171, slice(513, 516)), (-1, slice(1023, 1025))]:
+            expected = [logs[t:t+2, bins].mean() for t in range(0, len(blocks), 2)]
+            np.testing.assert_allclose(grid[row], expected, atol=1e-6)
+
+    def test_normalization_and_cache_follow_mode_and_file_type(self):
+        request = dict(start=0, stop=64, envBlock=8, envMode="rms",
+                       nfft=32, windowLength=32, hopLength=16)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "iq.bin"
+            path.write_bytes(struct.pack("<8e", 1, 0, 0, 1, -1, 0, 0, -1) * 16)
+            path.with_suffix(".json").write_text('{}')
+            recording = Recording(path)
+            db = recording.render(request)["stft"]
+            self.assertIs(db, recording.render(dict(request, normalization="fixed"))["stft"])
+            hann = recording.render(dict(request, windowType="hann"))["stft"]
+            self.assertNotEqual(db["db"], hann["db"])
+            request.update(spectrumMode="ln", windowType="hann")
+            raw = spectrum_grid(recording.render(request)["stft"])
+            request.update(normalization="fixed")
+            fixed = spectrum_grid(recording.render(request)["stft"])
+            np.testing.assert_allclose(raw[8] - fixed[8], np.log(32768), atol=1e-6)
+            self.assertEqual(fixed.min(), np.float32(np.log(1e-12)))
+            mat = path.with_suffix(".mat")
+            savemat(mat, {"I": recording.i, "Q": recording.q})
+            np.testing.assert_array_equal(spectrum_grid(Recording(mat).render(request)["stft"]), raw)
+
+    def test_full_color_range_includes_outliers_in_pooled_grid(self):
+        rng = np.random.default_rng(11)
+        x = rng.normal(size=1024 * 16) + 1j * rng.normal(size=1024 * 16)
+        x[512] *= 1e5
+        for mode in ("db", "ln"):
+            spec = spectrum(x.real, x.imag, 0, len(x), 1024, 1024, 256, "hann", mode)
+            grid = spectrum_grid(spec)
+            self.assertEqual(grid.shape[0], 512)
+            self.assertEqual(spec["fullMin"], grid.min())
+            self.assertEqual(spec["fullMax"], grid.max())
+            np.testing.assert_allclose([spec["autoMin"], spec["autoMax"]],
+                                       np.percentile(grid, [2, 99.8]))
+            self.assertLess(spec["fullMin"], spec["autoMin"])
+            self.assertGreater(spec["fullMax"], spec["autoMax"])
+
+    def test_zero_signal_and_invalid_spectrum_settings(self):
+        zero = np.zeros(32)
+        for mode, floor in [("db", -200), ("ln", np.log(1e-12))]:
+            spec = spectrum(zero, zero, 0, 32, 16, 16, 8, "hann", mode)
+            np.testing.assert_allclose(spectrum_grid(spec), floor)
+            self.assertEqual(spec["fullMin"], spec["fullMax"])
+            self.assertLess(spec["autoMin"], spec["autoMax"])
+            self.assertIsNone(spectrum(zero, zero, 0, 1, 16, 16, 8, "hann", mode))
+        for window, mode, message in [("hann", "ln", "至少需要 3"), ("bogus", "db", "窗函数"),
+                                      ("hamming", "bogus", "表示方式")]:
+            with self.assertRaisesRegex(ValueError, message):
+                spectrum(zero, zero, 0, 32, 2, 2, 1, window, mode)
+
     def test_each_frequency_band_matches_the_same_bins_of_the_complex_psd(self):
         # A stronger negative tone also detects accidental renormalization of the positive band.
         length, hop = 96, 31
@@ -198,7 +287,7 @@ class SignalTests(unittest.TestCase):
             self.assertEqual(result["endTime"], times[visible][-1] + hop/2)
             step_f = round(result["freqStep"] * nfft)
             step_t = result["timeStep"] // hop
-            actual = np.frombuffer(base64.b64decode(result["db"]), dtype="<f4").reshape(result["rows"], result["cols"])
+            actual = spectrum_grid(result)
             for name, mask in [("positive", freq >= 0), ("negative", freq < 0)]:
                 band = result[name]
                 matrix = psd[mask]

@@ -28,10 +28,21 @@
     </div>
     <div class="control-group" role="group" aria-label="STFT">
       <span class="group-name">STFT</span>
-      <select id="sides" aria-label="STFT 单边谱或双边谱" title="单边谱显示非负基带频率"><option value="both">双边谱</option><option value="positive">单边谱</option></select>
+      <label title="两种窗函数均为对称窗">窗函数<select id="windowType" aria-label="STFT 窗函数"><option value="hamming">Hamming</option><option value="hann">Hann</option></select></label>
       <label>NFFT<input id="nfft" type="number" min="2" max="65536" step="1" value="2048" required></label>
       <label>窗长<input id="windowLength" type="number" aria-label="STFT 窗长（点）" min="2" step="1" value="2048" required></label>
       <label>步长<input id="hopLength" type="number" aria-label="STFT 步长（点）" min="1" step="1" value="1024" required></label>
+    </div>
+    <div class="control-group" role="group" aria-label="时频图显示">
+      <label>谱值<select id="spectrumMode" aria-label="时频图谱值">
+        <option value="db">相对功率 (dB)</option>
+        <option value="ln">对数幅值 ln|X|</option>
+      </select></label>
+      <label title="当前视区双边谱的显示格范围。切换只影响颜色，光标读数保持不变。">色标<select id="colorRange" aria-label="时频图色标范围">
+        <option value="percentile">2%–99.8%</option>
+        <option value="full">完整范围</option>
+      </select></label>
+      <select id="sides" aria-label="STFT 单边谱或双边谱" title="单边谱显示非负基带频率"><option value="both">双边谱</option><option value="positive">单边谱</option></select>
       <select id="order" aria-label="频率顺序" title="频率顺序"><option value="shift">FFTShift</option><option value="native">FFT 原序</option></select>
     </div>
   </form>
@@ -50,7 +61,7 @@
       <div class="plot"><canvas id="env" aria-label="I/Q 幅值包络" role="img"></canvas></div>
     </section>
     <section>
-      <header><h2 id="specTitle">双边时频图</h2><span class="detail" id="specInfo" title="相对功率使用同一参考尺度，整体缩放 I/Q 不改变时频图。">基带频率 · MHz</span></header>
+      <header><h2 id="specTitle">双边时频图</h2><span class="detail" id="specInfo"></span></header>
       <div class="plot heat"><canvas id="stft" aria-labelledby="specTitle specInfo" role="img"></canvas></div>
     </section>
   </main>
